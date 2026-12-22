@@ -31,6 +31,7 @@ export interface PublicPackageItem {
   id: string;
   code: string;
   name: string;
+  imageUrl?: string | null;
   description: string;
   priceInr: number;
   includedStaffCount: number;
@@ -200,6 +201,7 @@ export interface AdminStaffItem {
   code: string;
   displayName: string;
   photoUrl: string | null;
+  secondaryPhotoUrl: string | null;
   serviceCategory: string;
   gender: string;
   heightCm: number;
@@ -235,6 +237,7 @@ export interface AdminPackageItem {
   id: string;
   code: string;
   name: string;
+  imageUrl: string | null;
   description: string;
   priceInr: number;
   includedStaffCount: number;

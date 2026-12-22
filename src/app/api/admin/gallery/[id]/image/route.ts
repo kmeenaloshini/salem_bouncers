@@ -6,7 +6,8 @@ export const runtime = "nodejs";
 // Next.js 14 passes params as an object; Next.js 15+ passes a Promise.
 // Awaiting works with both versions.
 type RouteContext = {
-  params: { id: string } | Promise<{ id: string }>;
+   params: Promise<{ id: string }>;
+
 };
 
 // GET - Return the original image bytes stored in PostgreSQL.
