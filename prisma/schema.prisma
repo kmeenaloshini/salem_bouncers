@@ -1,0 +1,878 @@
+// Salem Bouncers – database schema (Phase 1: Contact Us enquiries)
+//
+// Notes
+// - The human-readable reference number (SB-ENQ-001001, ...) comes from the PostgreSQL
+//   sequence "enquiry_reference_seq", which is created in the migration SQL (Prisma does not
+//   model standalone sequences). nextval() is atomic, so concurrent submissions never collide.
+// - CHECK constraints (consent must be true, E.164 phone format, reference format, ...) live in
+//   the migration SQL. Prisma does not model them, but the database enforces them.
+// - Requires PostgreSQL 13+ (gen_random_uuid() is built in).
+
+generator client {
+  provider = "prisma-client-js"
+ 
+}
+
+datasource db {
+  provider  = "postgresql"
+  // Pooled / application connection (may go through PgBouncer or a serverless pooler).
+  url       = env("DATABASE_URL")
+  // Direct connection, used only by `prisma migrate`. Set it equal to DATABASE_URL
+  // when you are not using a connection pooler.
+  directUrl = env("DIRECT_URL")
+}
+
+enum UserRole {
+  ADMIN @map("admin")
+  SUPER_ADMIN @map("super_admin")
+
+  @@map("user_role")
+}
+
+enum EnquiryStatus {
+  NEW
+  IN_PROGRESS
+  CONTACTED
+  RESOLVED
+  CLOSED
+  SPAM
+}
+
+enum NotificationStatus {
+  PENDING // saved, business email not sent yet
+  PROCESSING // a worker holds a lease on it right now
+  SENT // provider accepted the email
+  FAILED // last attempt failed, a retry is scheduled
+  ABANDONED // retry limit reached; needs manual attention (future admin "resend")
+}
+
+enum Gender {
+  MALE
+  FEMALE
+
+  @@map("gender")
+}
+
+enum ApplicationStatus {
+  PENDING
+  ACCEPTED
+  REJECTED
+
+  @@map("application_status")
+}
+
+enum PhotoViewType {
+  FRONT
+  RIGHT
+  LEFT
+  BACK
+
+  @@map("photo_view_type")
+}
+
+enum StaffStatus {
+  ACTIVE
+  INACTIVE
+
+  @@map("staff_status")
+}
+
+model Enquiry {
+  id              String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  referenceNumber String @unique @db.VarChar(32)
+
+  // Customer details
+  fullName           String  @db.VarChar(100)
+  countryIso         String  @db.Char(2)
+  countryCallingCode String  @db.VarChar(6) // "+91"
+  mobileNumber       String  @db.VarChar(25) // national number, digits only
+  normalizedPhone    String  @db.VarChar(20) // E.164, e.g. +919876543210
+  email              String? @db.VarChar(254)
+  message            String? @db.VarChar(2000)
+
+  // Consent
+  consentGiven   Boolean
+  consentGivenAt DateTime @db.Timestamptz(3)
+  consentVersion String   @db.VarChar(32)
+
+  // Enquiry lifecycle (admin management comes in Phase 2)
+  submittedAt     DateTime      @default(now()) @db.Timestamptz(3)
+  status          EnquiryStatus @default(NEW)
+  statusUpdatedAt DateTime      @default(now()) @db.Timestamptz(3)
+
+  // Business email notification (durable outbox state lives on the row itself)
+  notificationStatus            NotificationStatus @default(PENDING)
+  notificationAttempts          Int                @default(0)
+  notificationLastAttemptAt     DateTime?          @db.Timestamptz(3)
+  notificationNextAttemptAt     DateTime?          @default(now()) @db.Timestamptz(3)
+  notificationLockedUntil       DateTime?          @db.Timestamptz(3)
+  notificationSentAt            DateTime?          @db.Timestamptz(3)
+  notificationLastError         String?            @db.VarChar(500)
+  notificationProviderMessageId String?            @db.VarChar(200)
+
+  // Customer enquiry acknowledgement email (independent durable outbox state)
+  customerAckStatus            NotificationStatus @default(PENDING)
+  customerAckAttempts          Int                @default(0)
+  customerAckLastAttemptAt     DateTime?          @db.Timestamptz(3)
+  customerAckNextAttemptAt     DateTime?          @default(now()) @db.Timestamptz(3)
+  customerAckLockedUntil       DateTime?          @db.Timestamptz(3)
+  customerAckSentAt            DateTime?          @db.Timestamptz(3)
+  customerAckLastError         String?            @db.VarChar(500)
+  customerAckProviderMessageId String?            @db.VarChar(200)
+
+  // Abuse / duplicate protection (no raw IP address is stored)
+  idempotencyKey     String  @unique @db.VarChar(64)
+  requestFingerprint String  @db.Char(64)
+  ipHash             String? @db.Char(64)
+  userAgent          String? @db.VarChar(255)
+
+  // Audit
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @db.Timestamptz(3)
+
+  @@index([status, submittedAt(sort: Desc)])
+  @@index([submittedAt(sort: Desc)])
+  @@index([normalizedPhone, submittedAt(sort: Desc)])
+  @@index([email])
+  @@index([notificationStatus, notificationNextAttemptAt])
+  @@index([customerAckStatus, customerAckNextAttemptAt])
+}
+
+/// Fixed-window rate limit counters, shared by every server instance.
+model RateLimitBucket {
+  key         String   @id @db.VarChar(128)
+  count       Int
+  windowStart DateTime @db.Timestamptz(3)
+  expiresAt   DateTime @db.Timestamptz(3)
+
+  @@index([expiresAt])
+}
+
+// =====================================================================
+// Customer Booking System
+// =====================================================================
+
+enum BookingModel {
+  CONSULTANCY
+  PACKAGE
+}
+
+enum BookingStatus {
+  PENDING
+  UNDER_REVIEW
+  QUOTATION_SHARED
+  CONFIRMED
+  STAFF_ASSIGNED
+  COMPLETED
+  CANCELLED
+}
+
+model Service {
+  id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  slug        String   @unique @db.VarChar(64)
+  name        String   @db.VarChar(100)
+  icon        String   @db.VarChar(16)
+  description String   @db.VarChar(500)
+  isActive    Boolean  @default(true)
+  sortOrder   Int      @default(0)
+  createdAt   DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt   DateTime @updatedAt @db.Timestamptz(3)
+
+  packageLinks    PackageIncludedService[]
+  staffLinks      StaffService[]
+  bookingServices BookingService[]
+
+  @@index([isActive, sortOrder])
+}
+
+model StaffProfile {
+  id                        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  applicationId             String?  @unique @map("application_id") @db.Uuid
+  code                      String   @unique @db.VarChar(64)
+  displayName               String   @db.VarChar(100)
+  photoUrl                  String?  @db.VarChar(500)
+  serviceCategory           String   @db.VarChar(100)
+  gender                    String   @db.VarChar(20)
+  heightCm                  Int
+  weightKg                  Int?
+  experienceYears           Int
+  specialization            String?  @db.VarChar(150)
+  languages                 String?  @db.VarChar(200)
+  location                  String?  @db.VarChar(120)
+  description               String?  @db.VarChar(1000)
+  mobileNumber              String?  @unique @map("mobile_number") @db.VarChar(20)
+  email                     String?  @unique @db.VarChar(254)
+  consultancyPriceInr       Int?
+  isAvailableForConsultancy Boolean  @default(true)
+  isActive                  Boolean  @default(true)
+  // Private admin/finance fields: never returned by customer-facing APIs.
+  internalSalaryInr         Int?
+  commissionPercentOverride Decimal? @db.Decimal(5, 2)
+  createdAt                 DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt                 DateTime @updatedAt @db.Timestamptz(3)
+
+  application        Application?             @relation(fields: [applicationId], references: [id], onDelete: SetNull)
+  services           StaffService[]
+  photos             StaffPhoto[]
+  packageLinks       PackageIncludedStaff[]
+  bookingSelections  BookingStaffSelection[]
+  assignments        BookingAssignment[]
+  unavailabilities   StaffUnavailability[]
+  paymentObligations StaffPaymentObligation[]
+  staffPayments      StaffPayment[]
+  commissionRecords  CommissionRecord[]
+
+  @@index([isActive, isAvailableForConsultancy])
+}
+
+model ServicePackage {
+  id                 String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  code               String   @unique @db.VarChar(64)
+  name               String   @db.VarChar(100)
+  description        String   @db.VarChar(500)
+  priceInr           Int
+  includedStaffCount Int
+  durationLabel      String   @db.VarChar(100)
+  conditions         String?  @db.VarChar(500)
+  isActive           Boolean  @default(true)
+  sortOrder          Int      @default(0)
+  createdAt          DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt          DateTime @updatedAt @db.Timestamptz(3)
+
+  includedServices  PackageIncludedService[]
+  includedStaff     PackageIncludedStaff[]
+  bookingSelections BookingPackageSelection[]
+
+  @@index([isActive, sortOrder])
+}
+
+model StaffService {
+  staffProfileId String @db.Uuid
+  serviceId      String @db.Uuid
+
+  staffProfile StaffProfile @relation(fields: [staffProfileId], references: [id], onDelete: Cascade)
+  service      Service      @relation(fields: [serviceId], references: [id], onDelete: Restrict)
+
+  @@id([staffProfileId, serviceId])
+}
+
+model StaffPhoto {
+  id             String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  staffProfileId String   @db.Uuid
+  mimeType       String   @db.VarChar(64)
+  data           Bytes
+  sizeBytes      Int
+  createdAt      DateTime @default(now()) @db.Timestamptz(3)
+
+  staffProfile StaffProfile @relation(fields: [staffProfileId], references: [id], onDelete: Cascade)
+
+  @@index([staffProfileId, createdAt(sort: Desc)])
+}
+
+model PackageIncludedStaff {
+  packageId      String @db.Uuid
+  staffProfileId String @db.Uuid
+
+  package      ServicePackage @relation(fields: [packageId], references: [id], onDelete: Cascade)
+  staffProfile StaffProfile   @relation(fields: [staffProfileId], references: [id], onDelete: Restrict)
+
+  @@id([packageId, staffProfileId])
+}
+
+model PackageIncludedService {
+  packageId String @db.Uuid
+  serviceId String @db.Uuid
+
+  package ServicePackage @relation(fields: [packageId], references: [id], onDelete: Cascade)
+  service Service        @relation(fields: [serviceId], references: [id], onDelete: Restrict)
+
+  @@id([packageId, serviceId])
+}
+
+model Booking {
+  id              String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  referenceNumber String        @unique @db.VarChar(32)
+  bookingModel    BookingModel
+  status          BookingStatus @default(PENDING)
+  statusUpdatedAt DateTime      @default(now()) @db.Timestamptz(3)
+
+  // Customer details
+  fullName           String @db.VarChar(100)
+  countryIso         String @db.Char(2)
+  countryCallingCode String @db.VarChar(6)
+  mobileNumber       String @db.VarChar(25)
+  normalizedPhone    String @db.VarChar(20)
+  email              String @db.VarChar(254)
+
+  // Event details (shared across all selections in one booking)
+  eventType     String    @db.VarChar(100)
+  eventDate     DateTime  @db.Date
+  endDate       DateTime? @db.Date
+  startTime     String    @db.VarChar(20)
+  durationLabel String    @db.VarChar(60)
+  venue         String    @db.VarChar(300)
+  staffCount    Int
+  notes         String?   @db.VarChar(2000)
+
+  // Future quotations / commission / finance readiness (admin-managed)
+  quotedAmountInr            Int?
+  quotationNotes             String?   @db.VarChar(1000)
+  quotationSnapshot          Json?
+  establishedReceivableInr   Int?
+  establishedReceivableAt    DateTime? @db.Timestamptz(3)
+  establishedReceivableBy    String?   @db.VarChar(100)
+  establishedReceivableNotes String?   @db.VarChar(500)
+  commissionPercent          Decimal?  @db.Decimal(5, 2)
+  commissionAmountInr        Int?
+
+  // Business email notification (durable outbox state)
+  notificationStatus            NotificationStatus @default(PENDING)
+  notificationAttempts          Int                @default(0)
+  notificationLastAttemptAt     DateTime?          @db.Timestamptz(3)
+  notificationNextAttemptAt     DateTime?          @default(now()) @db.Timestamptz(3)
+  notificationLockedUntil       DateTime?          @db.Timestamptz(3)
+  notificationSentAt            DateTime?          @db.Timestamptz(3)
+  notificationLastError         String?            @db.VarChar(500)
+  notificationProviderMessageId String?            @db.VarChar(200)
+
+  // Customer booking acknowledgement email (independent durable outbox state)
+  customerAckStatus            NotificationStatus @default(PENDING)
+  customerAckAttempts          Int                @default(0)
+  customerAckLastAttemptAt     DateTime?          @db.Timestamptz(3)
+  customerAckNextAttemptAt     DateTime?          @default(now()) @db.Timestamptz(3)
+  customerAckLockedUntil       DateTime?          @db.Timestamptz(3)
+  customerAckSentAt            DateTime?          @db.Timestamptz(3)
+  customerAckLastError         String?            @db.VarChar(500)
+  customerAckProviderMessageId String?            @db.VarChar(200)
+
+  // Abuse / duplicate protection
+  idempotencyKey     String  @unique @db.VarChar(64)
+  requestFingerprint String  @db.Char(64)
+  ipHash             String? @db.Char(64)
+  userAgent          String? @db.VarChar(255)
+
+  submittedAt DateTime @default(now()) @db.Timestamptz(3)
+  createdAt   DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt   DateTime @updatedAt @db.Timestamptz(3)
+
+  services          BookingService[]
+  staffSelections   BookingStaffSelection[]
+  packageSelections BookingPackageSelection[]
+  statusHistory     BookingStatusHistory[]
+  assignments       BookingAssignment[]
+  payments          BookingPayment[]
+  staffObligations  StaffPaymentObligation[]
+  commissionRecords CommissionRecord[]
+
+  @@index([status, submittedAt(sort: Desc)])
+  @@index([submittedAt(sort: Desc)])
+  @@index([referenceNumber, email])
+  @@index([normalizedPhone, submittedAt(sort: Desc)])
+  @@index([notificationStatus, notificationNextAttemptAt])
+  @@index([customerAckStatus, customerAckNextAttemptAt])
+}
+
+model BookingService {
+  id                  String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  bookingId           String @db.Uuid
+  serviceId           String @db.Uuid
+  serviceNameSnapshot String @db.VarChar(100)
+
+  booking Booking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  service Service @relation(fields: [serviceId], references: [id], onDelete: Restrict)
+
+  @@unique([bookingId, serviceId])
+}
+
+model BookingStaffSelection {
+  id                       String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  bookingId                String @db.Uuid
+  staffProfileId           String @db.Uuid
+  staffNameSnapshot        String @db.VarChar(100)
+  consultancyPriceSnapshot Int?
+
+  booking      Booking      @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  staffProfile StaffProfile @relation(fields: [staffProfileId], references: [id], onDelete: Restrict)
+
+  @@unique([bookingId, staffProfileId])
+}
+
+model BookingPackageSelection {
+  id                   String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  bookingId            String @db.Uuid
+  packageId            String @db.Uuid
+  packageNameSnapshot  String @db.VarChar(100)
+  quantity             Int    @default(1)
+  unitPriceInrSnapshot Int
+
+  booking Booking        @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  package ServicePackage @relation(fields: [packageId], references: [id], onDelete: Restrict)
+
+  @@unique([bookingId, packageId])
+}
+
+model BookingStatusHistory {
+  id         String         @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  bookingId  String         @db.Uuid
+  fromStatus BookingStatus?
+  toStatus   BookingStatus
+  note       String?        @db.VarChar(500)
+  changedBy  String         @db.VarChar(100)
+  createdAt  DateTime       @default(now()) @db.Timestamptz(3)
+
+  booking Booking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+
+  @@index([bookingId, createdAt])
+}
+
+enum AssignmentStatus {
+  ACTIVE
+  REPLACED
+  CANCELLED
+}
+
+model BookingAssignment {
+  id                     String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  bookingId              String           @db.Uuid
+  staffProfileId         String           @db.Uuid
+  status                 AssignmentStatus @default(ACTIVE)
+  eventStartAt           DateTime?        @db.Timestamptz(3)
+  eventEndAt             DateTime?        @db.Timestamptz(3)
+  assignedBy             String           @db.VarChar(100)
+  notes                  String?          @db.VarChar(500)
+  assignedAt             DateTime         @default(now()) @db.Timestamptz(3)
+  replacedByAssignmentId String?          @db.Uuid
+  replacedAt             DateTime?        @db.Timestamptz(3)
+  replacementReason      String?          @db.VarChar(500)
+  replacedBy             String?          @db.VarChar(100)
+
+  booking      Booking      @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  staffProfile StaffProfile @relation(fields: [staffProfileId], references: [id], onDelete: Restrict)
+
+  @@index([bookingId, status, assignedAt])
+  @@index([staffProfileId, status, eventStartAt, eventEndAt])
+}
+
+model StaffUnavailability {
+  id             String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  staffProfileId String    @db.Uuid
+  date           DateTime  @db.Date
+  endDate        DateTime? @db.Date
+  isFullDay      Boolean   @default(false)
+  startTime      String?   @db.VarChar(10)
+  endTime        String?   @db.VarChar(10)
+  startAt        DateTime  @db.Timestamptz(3)
+  endAt          DateTime  @db.Timestamptz(3)
+  reason         String?   @db.VarChar(500)
+  isActive       Boolean   @default(true)
+  createdBy      String    @db.VarChar(100)
+  cancelledBy    String?   @db.VarChar(100)
+  cancelledAt    DateTime? @db.Timestamptz(3)
+  createdAt      DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime  @updatedAt @db.Timestamptz(3)
+
+  staffProfile StaffProfile @relation(fields: [staffProfileId], references: [id], onDelete: Cascade)
+
+  @@index([staffProfileId, isActive, startAt, endAt])
+  @@index([isActive, startAt])
+}
+
+enum FinancePaymentMethod {
+  CASH
+  BANK_TRANSFER
+  UPI
+  CARD
+  CHEQUE
+  OTHER
+}
+
+model BookingPayment {
+  id             String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  bookingId      String    @db.Uuid
+  amountInr      Int
+  paymentMethod  String    @db.VarChar(50)
+  paymentStatus  String    @db.VarChar(30)
+  referenceCode  String?   @db.VarChar(100)
+  paidAt         DateTime? @db.Timestamptz(3)
+  notes          String?   @db.VarChar(500)
+  recordedBy     String?   @db.VarChar(100)
+  idempotencyKey String?   @unique @db.VarChar(64)
+  reversedAt     DateTime? @db.Timestamptz(3)
+  reversedBy     String?   @db.VarChar(100)
+  reversalReason String?   @db.VarChar(500)
+  createdAt      DateTime  @default(now()) @db.Timestamptz(3)
+
+  booking Booking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+
+  @@index([bookingId, createdAt])
+  @@index([bookingId, reversedAt, paidAt])
+}
+
+model StaffPaymentObligation {
+  id             String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  staffProfileId String    @db.Uuid
+  bookingId      String?   @db.Uuid
+  amountInr      Int
+  description    String    @db.VarChar(500)
+  dueDate        DateTime? @db.Date
+  createdBy      String    @db.VarChar(100)
+  createdAt      DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime  @updatedAt @db.Timestamptz(3)
+
+  staffProfile StaffProfile   @relation(fields: [staffProfileId], references: [id], onDelete: Restrict)
+  booking      Booking?       @relation(fields: [bookingId], references: [id], onDelete: SetNull)
+  payments     StaffPayment[]
+
+  @@index([staffProfileId, createdAt(sort: Desc)])
+  @@index([bookingId])
+}
+
+model StaffPayment {
+  id             String               @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  obligationId   String               @db.Uuid
+  staffProfileId String               @db.Uuid
+  amountInr      Int
+  paymentMethod  FinancePaymentMethod
+  referenceCode  String?              @db.VarChar(100)
+  paidAt         DateTime             @db.Timestamptz(3)
+  notes          String?              @db.VarChar(500)
+  recordedBy     String               @db.VarChar(100)
+  idempotencyKey String?              @unique @db.VarChar(64)
+  reversedAt     DateTime?            @db.Timestamptz(3)
+  reversedBy     String?              @db.VarChar(100)
+  reversalReason String?              @db.VarChar(500)
+  createdAt      DateTime             @default(now()) @db.Timestamptz(3)
+
+  obligation   StaffPaymentObligation @relation(fields: [obligationId], references: [id], onDelete: Restrict)
+  staffProfile StaffProfile           @relation(fields: [staffProfileId], references: [id], onDelete: Restrict)
+
+  @@index([obligationId, reversedAt, paidAt])
+  @@index([staffProfileId, reversedAt, paidAt])
+}
+
+model CommissionSetting {
+  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  percentage Decimal  @db.Decimal(5, 2)
+  notes      String?  @db.VarChar(500)
+  changedBy  String   @db.VarChar(100)
+  createdAt  DateTime @default(now()) @db.Timestamptz(3)
+
+  @@index([createdAt(sort: Desc)])
+}
+
+model CommissionRecord {
+  id                  String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  staffProfileId      String    @db.Uuid
+  bookingId           String?   @db.Uuid
+  earningBasisInr     Int
+  commissionPercent   Decimal   @db.Decimal(5, 2)
+  commissionAmountInr Int
+  notes               String?   @db.VarChar(500)
+  recordedBy          String    @db.VarChar(100)
+  reversedAt          DateTime? @db.Timestamptz(3)
+  reversedBy          String?   @db.VarChar(100)
+  reversalReason      String?   @db.VarChar(500)
+  createdAt           DateTime  @default(now()) @db.Timestamptz(3)
+
+  staffProfile StaffProfile        @relation(fields: [staffProfileId], references: [id], onDelete: Restrict)
+  booking      Booking?            @relation(fields: [bookingId], references: [id], onDelete: SetNull)
+  payments     CommissionPayment[]
+
+  @@index([staffProfileId, createdAt(sort: Desc)])
+  @@index([bookingId])
+  @@index([reversedAt, createdAt(sort: Desc)])
+}
+
+model CommissionPayment {
+  id                 String               @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  commissionRecordId String               @db.Uuid
+  amountInr          Int
+  paymentMethod      FinancePaymentMethod
+  referenceCode      String?              @db.VarChar(100)
+  paidAt             DateTime             @db.Timestamptz(3)
+  notes              String?              @db.VarChar(500)
+  recordedBy         String               @db.VarChar(100)
+  idempotencyKey     String?              @unique @db.VarChar(64)
+  reversedAt         DateTime?            @db.Timestamptz(3)
+  reversedBy         String?              @db.VarChar(100)
+  reversalReason     String?              @db.VarChar(500)
+  createdAt          DateTime             @default(now()) @db.Timestamptz(3)
+
+  commissionRecord CommissionRecord @relation(fields: [commissionRecordId], references: [id], onDelete: Restrict)
+
+  @@index([commissionRecordId, reversedAt, paidAt])
+}
+
+// ── Admin users (Admin Portal sign-in) ───────────────────────────────────────
+
+model User {
+  id           String    @id @default(uuid()) @db.Uuid
+  email        String    @unique @db.VarChar(254)
+  name         String    @db.VarChar(120)
+  /// scrypt hash — never the plain password
+  passwordHash String    @map("password_hash") @db.VarChar(255)
+  role         UserRole  @default(ADMIN)
+  isActive     Boolean   @default(true) @map("is_active")
+  sessionVersion Int       @default(1) @map("session_version")
+  lastLoginAt  DateTime? @map("last_login_at") @db.Timestamptz(6)
+  createdAt    DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt    DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  reviewedApplications Application[] @relation("ApplicationReviewer")
+
+  @@map("users")
+  @@index([isActive])
+}
+
+// ── Customer Portal → Applications screen ────────────────────────────────────
+
+model Application {
+  id                String            @id @default(uuid()) @db.Uuid
+  /// Human-friendly sequence; shown in the UI as SB-APP-<1000 + applicationNo>
+  applicationNo     Int               @unique @default(autoincrement()) @map("application_no")
+  fullName          String            @map("full_name") @db.VarChar(120)
+  gender            Gender
+  mobileNumber      String            @map("mobile_number") @db.VarChar(10)
+  /// Stored lower-cased
+  email             String            @db.VarChar(254)
+  age               Int               @db.SmallInt
+  address           String            @db.Text
+  preferredCategory String            @map("preferred_category") @db.VarChar(80)
+  /// Experience option label exactly as chosen in the form, e.g. "3–5 years"
+  experience        String            @db.VarChar(40)
+  /// Numeric years derived on the server from the experience option
+  experienceYears   Int               @default(0) @map("experience_years") @db.SmallInt
+  heightCm          Int               @map("height_cm") @db.SmallInt
+  weightKg          Int?              @map("weight_kg") @db.SmallInt
+  additionalDetails String?           @map("additional_details") @db.Text
+  status            ApplicationStatus @default(PENDING)
+  reviewedAt        DateTime?         @map("reviewed_at") @db.Timestamptz(6)
+  reviewedById      String?           @map("reviewed_by_id") @db.Uuid
+  /// Application date
+  createdAt         DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt         DateTime          @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  reviewedBy   User?              @relation("ApplicationReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)
+  photos       ApplicationPhoto[]
+  staff        Staff?
+  staffProfile StaffProfile?
+
+  @@index([status, createdAt(sort: Desc)])
+  @@index([mobileNumber])
+  @@index([email])
+  @@map("applications")
+}
+
+/// Exactly one photo per view type per application (enforced by the unique key).
+model ApplicationPhoto {
+  id            String        @id @default(uuid()) @db.Uuid
+  applicationId String        @map("application_id") @db.Uuid
+  viewType      PhotoViewType @map("view_type")
+  /// Path of the file inside UPLOAD_DIR, e.g. applications/<applicationId>/front-<uuid>.jpg
+  storagePath   String        @unique @map("storage_path") @db.VarChar(500)
+  mimeType      String        @map("mime_type") @db.VarChar(50)
+  sizeBytes     Int           @map("size_bytes")
+  originalName  String?       @map("original_name") @db.VarChar(255)
+  createdAt     DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  application Application @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+
+  @@unique([applicationId, viewType])
+  @@map("application_photos")
+}
+
+// ── Admin Portal → Staff screen (hired bouncers) ─────────────────────────────
+
+/// Created only when an application is ACCEPTED. One application → at most one staff record.
+model Staff {
+  id              String      @id @default(uuid()) @db.Uuid
+  /// Unique: the same application can never be hired twice
+  applicationId   String      @unique @map("application_id") @db.Uuid
+  fullName        String      @map("full_name") @db.VarChar(120)
+  gender          Gender
+  mobileNumber    String      @unique @map("mobile_number") @db.VarChar(10)
+  email           String      @unique @db.VarChar(254)
+  category        String      @db.VarChar(80)
+  experience      String      @db.VarChar(40)
+  experienceYears Int         @default(0) @map("experience_years") @db.SmallInt
+  heightCm        Int         @map("height_cm") @db.SmallInt
+  weightKg        Int?        @map("weight_kg") @db.SmallInt
+  address         String      @db.Text
+  /// Price shown on the Staff screen (₹); null = "Not set"
+  dailyRate       Int?        @map("daily_rate")
+  status          StaffStatus @default(ACTIVE)
+  /// Joining date
+  joinedAt        DateTime    @default(now()) @map("joined_at") @db.Timestamptz(6)
+  createdAt       DateTime    @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime    @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  application Application @relation(fields: [applicationId], references: [id], onDelete: Restrict)
+
+  @@index([status])
+  @@index([category])
+  @@map("staff")
+}
+// ==============================
+// GALLERY MODELS
+// ==============================
+
+model Gallery {
+  id        Int      @id @default(autoincrement())
+  title     String
+  category  String
+  imageData Bytes
+  mimeType  String
+  createdAt DateTime @default(now())
+
+  @@index([category])
+  @@map("gallery")
+}
+
+model DeletedStaticGallery {
+  id        Int      @id @default(autoincrement())
+  imageId   Int      @unique
+  deletedAt DateTime @default(now())
+
+  @@map("deleted_static_gallery")
+}
+
+model AdminGalleryCategory {
+  id        Int      @id @default(autoincrement())
+  name      String   @unique
+  isVisible Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  mappings GalleryCategoryMapping[]
+
+  @@map("admin_gallery_categories")
+}
+
+model CustomerGalleryCategory {
+  id        Int      @id @default(autoincrement())
+  name      String   @unique
+  sortOrder Int      @default(0)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  mappings GalleryCategoryMapping[]
+
+  @@map("customer_gallery_categories")
+}
+
+model GalleryCategoryMapping {
+  id                 Int      @id @default(autoincrement())
+  adminCategoryId    Int
+  customerCategoryId Int
+  createdAt          DateTime @default(now())
+
+  adminCategory AdminGalleryCategory @relation(fields: [adminCategoryId], references: [id], onDelete: Cascade)
+
+  customerCategory CustomerGalleryCategory @relation(fields: [customerCategoryId], references: [id], onDelete: Cascade)
+
+  @@unique([adminCategoryId, customerCategoryId])
+  @@index([customerCategoryId])
+  @@map("gallery_category_mappings")
+}
+
+// ==============================
+// AVAILABILITY ENUMS
+// ==============================
+
+enum StaffAvailabilityStatus {
+  AVAILABLE
+  UNAVAILABLE
+}
+
+enum StaffLeaveStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum StaffAssignmentStatus {
+  ASSIGNED
+  REMOVED
+  COMPLETED
+}
+
+// ==============================
+// STAFF AVAILABILITY
+// ==============================
+
+model StaffAvailability {
+  id        Int                     @id @default(autoincrement())
+  staffId   Int
+  startAt   DateTime
+  endAt     DateTime
+  status    StaffAvailabilityStatus @default(AVAILABLE)
+  note      String?
+  createdAt DateTime                @default(now())
+  updatedAt DateTime                @updatedAt
+
+  @@index([staffId, startAt, endAt])
+  @@map("staff_availability")
+}
+
+// ==============================
+// STAFF LEAVE MANAGEMENT
+// ==============================
+
+model StaffLeave {
+  id        Int              @id @default(autoincrement())
+  staffId   Int
+  startAt   DateTime
+  endAt     DateTime
+  reason    String
+  status    StaffLeaveStatus @default(PENDING)
+  adminNote String?
+  createdAt DateTime         @default(now())
+  updatedAt DateTime         @updatedAt
+
+  @@index([staffId, startAt, endAt])
+  @@index([status])
+  @@map("staff_leaves")
+}
+
+// ==============================
+// EVENT STAFF ASSIGNMENT
+// ==============================
+
+model StaffAssignment {
+  id         Int                   @id @default(autoincrement())
+  staffId    Int
+  bookingId  String
+  startAt    DateTime
+  endAt      DateTime
+  location   String?
+  notes      String?
+  status     StaffAssignmentStatus @default(ASSIGNED)
+  assignedAt DateTime              @default(now())
+  updatedAt  DateTime              @updatedAt
+
+  attendance StaffAttendance?
+
+  @@index([staffId, startAt, endAt])
+  @@index([bookingId])
+  @@index([status])
+  @@map("staff_assignments")
+}
+
+// ==============================
+// STAFF ATTENDANCE
+// ==============================
+
+model StaffAttendance {
+  id           Int       @id @default(autoincrement())
+  assignmentId Int       @unique
+  checkIn      DateTime?
+  checkOut     DateTime?
+  notes        String?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  assignment StaffAssignment @relation(fields: [assignmentId], references: [id], onDelete: Cascade)
+
+  @@map("staff_attendance")
+}
+

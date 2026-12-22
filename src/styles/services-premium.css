@@ -1,0 +1,436 @@
+
+/* =====================================================
+   SALEM BOUNCERS — PREMIUM SERVICE CARD REDESIGN
+   Scope: SIX SERVICE CARDS ONLY
+   Mouse-following 3D tilt + lighting + animations
+===================================================== */
+
+/* GRID */
+.sbx-services-page .sbx-services-grid.sbx-premium-grid {
+  display: grid !important;
+  grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+  gap: 28px !important;
+  align-items: stretch !important;
+  position: relative !important;
+  isolation: isolate !important;
+  perspective: 1500px !important;
+}
+
+/* CARD BASE */
+.sbx-services-page .sbx-services-grid.sbx-premium-grid > article.sbx-premium-card {
+  --tilt-x: 0deg;
+  --tilt-y: 0deg;
+  --tilt-lift: 0px;
+  --tilt-scale: 1;
+
+  position: relative !important;
+  display: flex !important;
+  flex-direction: column !important;
+  width: 100% !important;
+  min-width: 0 !important;
+  min-height: 390px !important;
+  height: auto !important;
+  margin: 0 !important;
+  padding: 17px !important;
+  box-sizing: border-box !important;
+
+  background:
+    linear-gradient(145deg, #292929 0%, #171717 55%, #101010 100%) !important;
+
+  border: 1px solid rgba(212, 175, 55, 0.35) !important;
+  border-radius: 20px !important;
+
+  transform:
+    perspective(1100px)
+    rotateX(var(--tilt-x))
+    rotateY(var(--tilt-y))
+    translateY(var(--tilt-lift))
+    scale(var(--tilt-scale)) !important;
+
+  transform-style: preserve-3d !important;
+  transform-origin: center center !important;
+
+  transition:
+    transform 120ms ease-out,
+    border-color 250ms ease,
+    box-shadow 250ms ease !important;
+
+  box-shadow: 0 14px 35px rgba(0, 0, 0, 0.35) !important;
+
+  will-change: transform !important;
+  backface-visibility: hidden !important;
+  z-index: 1 !important;
+}
+
+/* HOVER LIGHTING */
+.sbx-services-page .sbx-services-grid.sbx-premium-grid > article.sbx-premium-card:hover {
+  z-index: 10 !important;
+  border-color: #f1cf70 !important;
+
+  box-shadow:
+    0 25px 55px rgba(0, 0, 0, 0.48),
+    0 0 18px rgba(212, 175, 55, 0.24),
+    0 0 45px rgba(212, 175, 55, 0.12) !important;
+}
+
+/* GOLD LIGHT SWEEP */
+.sbx-services-page .sbx-premium-card::before {
+  content: "" !important;
+  position: absolute !important;
+  inset: -100% !important;
+  z-index: 2 !important;
+  pointer-events: none !important;
+
+  background: linear-gradient(
+    115deg,
+    transparent 40%,
+    rgba(255, 224, 140, 0.13) 50%,
+    transparent 60%
+  ) !important;
+
+  transform: translateX(-100%) !important;
+  transition: transform 800ms ease !important;
+}
+
+.sbx-services-page .sbx-premium-card:hover::before {
+  transform: translateX(100%) !important;
+}
+
+/* CARD CONTENT */
+.sbx-services-page .sbx-premium-card .sbx-card-main {
+  position: relative !important;
+  display: flex !important;
+  flex-direction: column !important;
+  align-items: stretch !important;
+  width: 100% !important;
+  min-width: 0 !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  border: 0 !important;
+  background: transparent !important;
+  text-align: left !important;
+  cursor: pointer !important;
+  transform-style: preserve-3d !important;
+}
+
+/* IMAGE */
+.sbx-services-page .sbx-premium-card .sbx-service-image {
+  position: relative !important;
+  display: block !important;
+  width: 100% !important;
+  height: 190px !important;
+  min-height: 190px !important;
+  margin: 0 0 19px !important;
+  overflow: hidden !important;
+  border-radius: 14px !important;
+  transform: translateZ(35px) !important;
+}
+
+.sbx-services-page .sbx-premium-card .sbx-service-image img {
+  display: block !important;
+  width: 100% !important;
+  height: 100% !important;
+  object-fit: cover !important;
+  transition:
+    transform 700ms cubic-bezier(.2, .8, .2, 1),
+    filter 400ms ease !important;
+}
+
+.sbx-services-page .sbx-premium-card:hover .sbx-service-image img {
+  transform: scale(1.13) !important;
+  filter: brightness(1.13) contrast(1.04) !important;
+}
+
+/* IMAGE OVERLAY */
+.sbx-services-page .sbx-premium-card .sbx-image-overlay {
+  position: absolute !important;
+  inset: 0 !important;
+  background: linear-gradient(
+    180deg,
+    transparent 45%,
+    rgba(0, 0, 0, 0.65) 100%
+  ) !important;
+  pointer-events: none !important;
+}
+
+.sbx-services-page .sbx-premium-card .sbx-card-image-glow {
+  position: absolute !important;
+  inset: 0 !important;
+  background: linear-gradient(
+    135deg,
+    rgba(255, 218, 130, 0.15),
+    transparent 55%
+  ) !important;
+  opacity: 0 !important;
+  transition: opacity 350ms ease !important;
+  pointer-events: none !important;
+}
+
+.sbx-services-page .sbx-premium-card:hover .sbx-card-image-glow {
+  opacity: 1 !important;
+}
+
+/* NUMBER */
+.sbx-services-page .sbx-premium-card .sbx-service-number {
+  position: absolute !important;
+  top: 27px !important;
+  right: 27px !important;
+  z-index: 4 !important;
+
+  display: grid !important;
+  place-items: center !important;
+  width: 38px !important;
+  height: 38px !important;
+
+  border: 1px solid rgba(245, 208, 115, 0.8) !important;
+  border-radius: 50% !important;
+
+  background: rgba(0, 0, 0, 0.8) !important;
+  color: #f5d47d !important;
+
+  font-size: 12px !important;
+  font-weight: 600 !important;
+  backdrop-filter: blur(10px) !important;
+
+  transform: translateZ(55px) !important;
+  transition: background 300ms ease, color 300ms ease !important;
+}
+
+.sbx-services-page .sbx-premium-card:hover .sbx-service-number {
+  background: #d4af37 !important;
+  color: #111 !important;
+}
+
+/* HEADING */
+.sbx-services-page .sbx-premium-card .sbx-premium-card-heading {
+  display: flex !important;
+  align-items: center !important;
+  gap: 13px !important;
+  margin: 0 0 13px !important;
+  transform: translateZ(45px) !important;
+}
+
+/* ICON */
+.sbx-services-page .sbx-premium-card .sbx-service-icon {
+  display: grid !important;
+  place-items: center !important;
+  flex: 0 0 46px !important;
+  width: 46px !important;
+  height: 46px !important;
+
+  border: 1px solid rgba(212, 175, 55, 0.3) !important;
+  border-radius: 13px !important;
+
+  background: rgba(212, 175, 55, 0.12) !important;
+  color: #f1d27e !important;
+  font-size: 22px !important;
+
+  transition:
+    transform 500ms ease,
+    background 300ms ease,
+    box-shadow 300ms ease !important;
+}
+
+.sbx-services-page .sbx-premium-card:hover .sbx-service-icon {
+  transform: rotateY(180deg) scale(1.08) !important;
+  background: rgba(212, 175, 55, 0.24) !important;
+  box-shadow: 0 0 20px rgba(212, 175, 55, 0.2) !important;
+}
+
+/* TITLE */
+.sbx-services-page .sbx-premium-card .sbx-service-card-title {
+  color: #f8f2e5 !important;
+  font-size: 19px !important;
+  line-height: 1.35 !important;
+  font-weight: 600 !important;
+  transition: color 300ms ease !important;
+}
+
+.sbx-services-page .sbx-premium-card:hover .sbx-service-card-title {
+  color: #f1d27e !important;
+}
+
+/* DESCRIPTION */
+.sbx-services-page .sbx-premium-card .sbx-service-card-text {
+  display: block !important;
+  position: relative !important;
+  margin: 0 0 22px !important;
+  color: #c7c3b9 !important;
+  font-size: 14px !important;
+  line-height: 1.75 !important;
+  transform: translateZ(28px) !important;
+}
+
+/* EXPLORE LINK */
+.sbx-services-page .sbx-premium-card .sbx-service-explore {
+  position: relative !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: space-between !important;
+  width: 100% !important;
+  margin-top: auto !important;
+  padding: 15px 0 2px !important;
+
+  border-top: 1px solid rgba(212, 175, 55, 0.3) !important;
+
+  color: #e9c86f !important;
+  font-size: 11px !important;
+  font-weight: 600 !important;
+  letter-spacing: 1.4px !important;
+  text-decoration: none !important;
+
+  transform: translateZ(30px) !important;
+  transition: color 250ms ease !important;
+}
+
+.sbx-services-page .sbx-premium-card .sbx-service-explore span {
+  font-size: 23px !important;
+  transition: transform 300ms ease !important;
+}
+
+.sbx-services-page .sbx-premium-card .sbx-service-explore:hover span {
+  transform: translateX(8px) !important;
+}
+
+/* ACTIVE CARD */
+.sbx-services-page .sbx-premium-card.sbx-service-active {
+  border-color: rgba(241, 207, 112, 0.85) !important;
+  box-shadow:
+    0 12px 35px rgba(0, 0, 0, 0.35),
+    0 0 16px rgba(212, 175, 55, 0.12) !important;
+}
+
+/* TABLET */
+@media (max-width: 900px) {
+  .sbx-services-page .sbx-services-grid.sbx-premium-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    gap: 22px !important;
+  }
+}
+
+/* MOBILE */
+@media (max-width: 600px) {
+  .sbx-services-page .sbx-services-grid.sbx-premium-grid {
+    grid-template-columns: minmax(0, 1fr) !important;
+    gap: 19px !important;
+  }
+
+  .sbx-services-page .sbx-services-grid.sbx-premium-grid > article.sbx-premium-card {
+    min-height: 0 !important;
+    padding: 14px !important;
+    transform: none !important;
+  }
+
+  .sbx-services-page .sbx-premium-card .sbx-service-image {
+    height: 200px !important;
+    min-height: 200px !important;
+  }
+}
+
+/* ACCESSIBILITY */
+@media (prefers-reduced-motion: reduce) {
+  .sbx-services-page .sbx-premium-card,
+  .sbx-services-page .sbx-premium-card * {
+    transition-duration: 0.01ms !important;
+    animation: none !important;
+  }
+}
+
+/* ==========================================
+   INTERACTIVE 3D TILT CARDS
+   Cursor-following tilt + dynamic lighting
+========================================== */
+
+.sbx-services-page .sbx-premium-grid {
+  perspective: 1400px !important;
+  transform-style: preserve-3d !important;
+}
+
+.sbx-services-page .sbx-premium-grid > .sbx-premium-card {
+  --tilt-x: 0deg;
+  --tilt-y: 0deg;
+  --tilt-lift: 0px;
+  --tilt-scale: 1;
+  --light-x: 50%;
+  --light-y: 50%;
+
+  position: relative !important;
+  isolation: isolate !important;
+  overflow: hidden !important;
+
+  transform:
+    perspective(1200px)
+    rotateX(var(--tilt-x))
+    rotateY(var(--tilt-y))
+    translateY(var(--tilt-lift))
+    scale(var(--tilt-scale)) !important;
+
+  transform-style: preserve-3d !important;
+  transition:
+    transform .16s ease-out,
+    box-shadow .3s ease,
+    border-color .3s ease !important;
+
+  will-change: transform !important;
+
+  box-shadow:
+    0 12px 25px rgba(0,0,0,.14),
+    0 25px 50px rgba(0,0,0,.12) !important;
+}
+
+/* Cursor-following spotlight */
+.sbx-services-page .sbx-premium-grid > .sbx-premium-card::after {
+  content: "" !important;
+  position: absolute !important;
+  inset: 0 !important;
+  z-index: 4 !important;
+  pointer-events: none !important;
+
+  background: radial-gradient(
+    circle at var(--light-x) var(--light-y),
+    rgba(255,255,255,.30),
+    rgba(225,189,112,.12) 22%,
+    transparent 58%
+  ) !important;
+
+  opacity: 0 !important;
+  transition: opacity .3s ease !important;
+}
+
+.sbx-services-page .sbx-premium-grid > .sbx-premium-card:hover::after {
+  opacity: 1 !important;
+}
+
+/* Premium hover depth */
+.sbx-services-page .sbx-premium-grid > .sbx-premium-card:hover {
+  border-color: #e5c477 !important;
+
+  box-shadow:
+    0 25px 45px rgba(0,0,0,.22),
+    0 35px 70px rgba(218,177,91,.18),
+    0 0 25px rgba(218,177,91,.22) !important;
+}
+
+/* Floating card contents */
+.sbx-services-page .sbx-premium-card .sbx-service-image {
+  transform: translateZ(25px) !important;
+}
+
+.sbx-services-page .sbx-premium-card .sbx-premium-card-heading {
+  transform: translateZ(40px) !important;
+}
+
+.sbx-services-page .sbx-premium-card .sbx-service-card-text {
+  transform: translateZ(25px) !important;
+}
+
+.sbx-services-page .sbx-premium-card .sbx-service-explore {
+  transform: translateZ(35px) !important;
+}
+
+/* Mobile fallback */
+@media (max-width: 768px) {
+  .sbx-services-page .sbx-premium-grid > .sbx-premium-card {
+    transform: none !important;
+  }
+}
