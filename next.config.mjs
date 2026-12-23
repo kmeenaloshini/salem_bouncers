@@ -14,13 +14,19 @@ const nextConfig = {
   // Prevent unnecessary repository/build files and the Windows-only
   // Prisma engine from being included in serverless function traces.
   outputFileTracingExcludes: {
-    "/*": [
-      "./.git/**/*",
-      "./.vercel/**/*",
-      "./.next/cache/**/*",
-      "./node_modules/.prisma/client/query_engine-windows.dll.node",
-    ],
-  },
+  "/*": [
+    "./.git/**/*",
+    "./.vercel/**/*",
+    "./.next/cache/**/*",
+    "./node_modules/.prisma/client/query_engine-windows.dll.node",
+  ],
+  "/api/*": [
+    "./.git/**/*",
+    "./.vercel/**/*",
+    "./.next/cache/**/*",
+    "./node_modules/.prisma/client/query_engine-windows.dll.node",
+  ],
+},
 
   // Keep native / server-only packages out of the bundle.
   serverExternalPackages: [
