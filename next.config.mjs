@@ -1,3 +1,4 @@
+
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -11,18 +12,18 @@ const nextConfig = {
 
   outputFileTracingRoot: rootDir,
 
-  // Prevent unnecessary repository/build files and the Windows-only
-  // Prisma engine from being included in serverless function traces.
   outputFileTracingExcludes: {
   "/*": [
     "./.git/**/*",
     "./.vercel/**/*",
     "./.next/cache/**/*",
+    "./storage/uploads/**/*",
+    "./public/Videos/**/*",
+    "./public/images/**/*",
     "./node_modules/.prisma/client/query_engine-windows.dll.node",
   ],
 },
 
-  // Keep native / server-only packages out of the bundle.
   serverExternalPackages: [
     "@prisma/client",
     "prisma",
@@ -34,14 +35,8 @@ const nextConfig = {
       {
         source: "/:path*",
         headers: [
-          {
-            key: "X-Content-Type-Options",
-            value: "nosniff",
-          },
-          {
-            key: "X-Frame-Options",
-            value: "DENY",
-          },
+          { key: "X-Content-Type-Options", value: "nosniff" },
+          { key: "X-Frame-Options", value: "DENY" },
           {
             key: "Referrer-Policy",
             value: "strict-origin-when-cross-origin",
@@ -51,14 +46,8 @@ const nextConfig = {
       {
         source: "/api/:path*",
         headers: [
-          {
-            key: "Cache-Control",
-            value: "no-store",
-          },
-          {
-            key: "X-Content-Type-Options",
-            value: "nosniff",
-          },
+          { key: "Cache-Control", value: "no-store" },
+          { key: "X-Content-Type-Options", value: "nosniff" },
         ],
       },
     ];
