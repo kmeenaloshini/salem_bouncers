@@ -20,12 +20,6 @@ const nextConfig = {
     "./.next/cache/**/*",
     "./node_modules/.prisma/client/query_engine-windows.dll.node",
   ],
-  "/api/*": [
-    "./.git/**/*",
-    "./.vercel/**/*",
-    "./.next/cache/**/*",
-    "./node_modules/.prisma/client/query_engine-windows.dll.node",
-  ],
 },
 
   // Keep native / server-only packages out of the bundle.
