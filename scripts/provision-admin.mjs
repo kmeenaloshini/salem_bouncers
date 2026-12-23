@@ -122,7 +122,7 @@ async function main() {
         email,
         name,
         passwordHash,
-        role: "ADMIN",
+        role: "SUPER_ADMIN",
         isActive: true,
         sessionVersion: 1,
       },
